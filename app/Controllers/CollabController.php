@@ -388,6 +388,218 @@ final class CollabController
         H::redirect('/seller/collabs/'.$id);
     }
 
+
+    public function editDates($id): void
+    {
+        $designer = $this->seller();
+        H::verifyCsrf();
+
+        $id = (int)$id;
+        $collab = $this->event($id);
+        $this->requireHost($collab, $designer);
+
+        try {
+            DB::begin();
+
+            $locked = DB::row(
+                'select * from collab_events where id=? for update',
+                [$id]
+            ) ?? throw new \DomainException('Collab not found.');
+
+            $this->requireHost($locked, $designer);
+
+            if (
+                $locked['snapshot_at'] !== null ||
+                !in_array($locked['status'], ['draft','collecting'], true)
+            ) {
+                throw new \DomainException(
+                    'Use the existing extension controls for finalized collabs.'
+                );
+            }
+
+            $orders = DB::row(
+                'select count(*) c from order_items where collab_id=?',
+                [$id]
+            );
+
+            if ((int)($orders['c'] ?? 0) > 0) {
+                throw new \DomainException(
+                    'This collab has existing orders and cannot be rescheduled here.'
+                );
+            }
+
+            $zone = new \DateTimeZone(
+                $locked['host_timezone'] ?: 'America/New_York'
+            );
+
+            $utc = new \DateTimeZone('UTC');
+
+            $parse = static function (
+                string $value,
+                string $format
+            ) use ($zone): \DateTimeImmutable {
+                $date = \DateTimeImmutable::createFromFormat(
+                    '!'.$format, $value, $zone
+                );
+
+                if (!$date || $date->format($format) !== $value) {
+                    throw new \DomainException(
+                        'Enter valid collab dates and times.'
+                    );
+                }
+
+                return $date;
+            };
+
+            $deadline = $parse(
+                trim((string)($_POST['upload_deadline'] ?? '')),
+                'Y-m-d\TH:i'
+            );
+
+            $start = $parse(
+                trim((string)($_POST['sale_starts_at'] ?? '')),
+                'Y-m-d\TH:i'
+            );
+
+            $close = $parse(
+                trim((string)($_POST['sale_close_date'] ?? '')),
+                'Y-m-d'
+            )->setTime(23,59,59);
+
+            if ($deadline <= new \DateTimeImmutable('now', $zone)) {
+                throw new \DomainException(
+                    'The upload deadline must be in the future.'
+                );
+            }
+
+            if ($deadline > $start || $start > $close) {
+                throw new \DomainException(
+                    'The upload deadline must be on or before sale start, and sale start must be on or before sale close.'
+                );
+            }
+
+            $deadlineUtc = $deadline->setTimezone($utc)->format('Y-m-d H:i:s');
+            $startUtc = $start->setTimezone($utc)->format('Y-m-d H:i:s');
+            $closeDate = $close->format('Y-m-d');
+
+            if (
+                $deadlineUtc === $locked['upload_deadline'] &&
+                $startUtc === $locked['sale_starts_at'] &&
+                $closeDate === $locked['sale_close_date']
+            ) {
+                DB::commit();
+                H::flash('success', 'No date changes were needed.');
+                H::redirect('/seller/collabs/'.$id);
+                return;
+            }
+
+            DB::exec(
+                'update collab_events
+                 set upload_deadline=?,
+                     sale_starts_at=?,
+                     sale_close_date=?,
+                     invite_expires_at=case
+                         when invite_token_hash is not null then ?
+                         else invite_expires_at
+                     end
+                 where id=? and snapshot_at is null',
+                [$deadlineUtc,$startUtc,$closeDate,$deadlineUtc,$id]
+            );
+
+            DB::exec(
+                'update collab_invitations
+                 set expires_at=?
+                 where collab_id=? and accepted_at is null
+                 and expires_at=?',
+                [$deadlineUtc,$id,$locked['upload_deadline']]
+            );
+
+            DB::commit();
+
+
+            try {
+                $formatLocal = static function ($value) use ($utc, $zone): string {
+                    return (new \DateTimeImmutable((string)$value, $utc))
+                        ->setTimezone($zone)
+                        ->format('M j, Y g:i A T');
+                };
+
+                $message = 'The host has updated the schedule for “'.
+                    $locked['title'].'”.';
+
+                if ($deadlineUtc !== $locked['upload_deadline']) {
+                    $message .= "\nUpload deadline: ".
+                        $formatLocal($locked['upload_deadline']).
+                        ' → '.$formatLocal($deadlineUtc).'.';
+                }
+
+                if ($startUtc !== $locked['sale_starts_at']) {
+                    $message .= "\nSale starts: ".
+                        $formatLocal($locked['sale_starts_at']).
+                        ' → '.$formatLocal($startUtc).'.';
+                }
+
+                if ($closeDate !== $locked['sale_close_date']) {
+                    $message .= "\nSales close: ".
+                        $locked['sale_close_date'].' → '.$closeDate.
+                        ' (host timezone).';
+                }
+
+                $message .= "\nYour participation and uploaded files remain unchanged.";
+
+                $changeKey = bin2hex(random_bytes(16));
+
+                $recipients = DB::rows(
+                    'select distinct d.user_id
+                     from collab_participants cp
+                     join designers d on d.id=cp.designer_id
+                     where cp.collab_id=?
+                     and cp.membership_status in ("accepted","invited","requested")
+                     and cp.designer_id<>?',
+                    [$id,$designer['id']]
+                );
+
+                foreach ($recipients as $recipient) {
+                    try {
+                        NotificationService::create(
+                            (int)$recipient['user_id'],
+                            'collab_dates_updated',
+                            'designer',
+                            'Collab dates updated',
+                            $message,
+                            'collab:'.$id.':dates:'.$changeKey.':'.$recipient['user_id'],
+                            '/seller/collabs/'.$id
+                        );
+                    } catch (\Throwable $error) {
+                        NotificationService::reportFailure(
+                            'collab_dates_updated', $error
+                        );
+                    }
+                }
+            } catch (\Throwable $error) {
+                NotificationService::reportFailure(
+                    'collab_dates_updated', $error
+                );
+            }
+
+            H::flash('success', 'Collab dates successfully updated.');
+
+        } catch (\Throwable $error) {
+            if (DB::pdo()->inTransaction()) {
+                DB::rollBack();
+            }
+
+            H::flash(
+                'warning',
+                $error instanceof \DomainException
+                    ? $error->getMessage()
+                    : 'The collab dates could not be updated.'
+            );
+        }
+
+        H::redirect('/seller/collabs/'.$id);
+    }
+
     public function extendDeadline($id): void
     {
         $designer = $this->seller();

@@ -71,9 +71,9 @@ final class CollabService
 
     public function processDue(?int $onlyId = null): array
     {
-        foreach (DB::rows('select c.id,c.title,cp.designer_id,d.user_id from collab_events c join collab_participants cp on cp.collab_id=c.id and cp.membership_status in ("host","accepted") join designers d on d.id=cp.designer_id where c.snapshot_at is null and c.upload_deadline>now() and c.upload_deadline<=now()+interval 24 hour') as $upcoming) {
+        foreach (DB::rows('select c.id,c.title,c.upload_deadline,cp.designer_id,d.user_id from collab_events c join collab_participants cp on cp.collab_id=c.id and cp.membership_status in ("host","accepted") join designers d on d.id=cp.designer_id where c.snapshot_at is null and c.upload_deadline>now() and c.upload_deadline<=now()+interval 24 hour') as $upcoming) {
             try {
-                NotificationService::create((int)$upcoming['user_id'], 'collab_deadline_upcoming', 'designer', 'Collab deadline approaching', 'The upload deadline for “'.$upcoming['title'].'” is within 24 hours.', 'collab:'.$upcoming['id'].':deadline-upcoming:'.$upcoming['designer_id'], '/seller/collabs/'.$upcoming['id']);
+                NotificationService::create((int)$upcoming['user_id'], 'collab_deadline_upcoming', 'designer', 'Collab deadline approaching', 'The upload deadline for “'.$upcoming['title'].'” is within 24 hours.', 'collab:'.$upcoming['id'].':deadline-upcoming:'.$upcoming['designer_id'].':'.sha1($upcoming['upload_deadline']), '/seller/collabs/'.$upcoming['id']);
             } catch (Throwable $error) {
                 NotificationService::reportFailure('collab_deadline_upcoming', $error);
             }

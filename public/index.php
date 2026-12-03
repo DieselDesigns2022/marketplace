@@ -133,6 +133,7 @@ $router->post('/seller/stripe/dashboard', [SellerController::class, 'stripeDashb
  $router->match(['GET','POST'], '/seller/collabs/new', [CollabController::class, 'create']);
  $router->get('/seller/collabs/{id}', [CollabController::class, 'show']);
  $router->match(['GET','POST'], '/seller/collabs/{id}/edit', [CollabController::class, 'edit']);
+$router->post('/seller/collabs/{id}/edit-dates', [CollabController::class, 'editDates']);
 $router->post('/seller/collabs/{id}/extend-deadline', [CollabController::class, 'extendDeadline']);
 $router->post('/seller/collabs/{id}/extend-sale', [CollabController::class, 'extendSale']);
 $router->post('/seller/collabs/{id}/restock', [CollabController::class, 'restock']);

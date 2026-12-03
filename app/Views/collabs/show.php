@@ -248,6 +248,18 @@ if (!empty($collab['snapshot_at'])) {
         </div>
 
         <div class="collab-meta-item">
+
+            <span class="collab-meta-label">Sale Start Date</span>
+            <strong>Host time:</strong>
+            <?=$collabSaleStartHost->format('F j, Y \a\t g:i A T')?>
+            <div class="js-local-collab-time"
+                 data-utc="<?=$collabSaleStartHost->setTimezone($collabDisplayUtc)->format('Y-m-d\TH:i:s\Z')?>"
+                 data-host-timezone="<?=H::e($collabHostTimezoneName)?>"
+                 style="font-size:13px;margin-top:3px">
+            </div>
+        </div>
+
+        <div class="collab-meta-item">
             <span class="collab-meta-label">Sales Close Date</span>
             <?=H::e($collab['sale_close_date'])?>
         </div>
@@ -284,6 +296,66 @@ if (!empty($collab['snapshot_at'])) {
         margin-bottom:16px;
     ">
         <h2 style="margin:0">Organizer actions</h2>
+
+        <?php if (
+            empty($collab['snapshot_at'])
+            && in_array($collab['status'], ['draft','collecting'], true)
+            && $soldCount === 0
+        ): ?>
+            <details style="width:100%;padding:16px;border:1px solid #ddd4e8;border-radius:12px;background:#faf8ff">
+                <summary style="cursor:pointer;font-weight:700">
+                    Edit Dates
+                </summary>
+
+                <p>Update your collab schedule without removing participants or uploaded files.</p>
+
+                <p><strong>Timezone:</strong> <?=H::e($collabHostTimezoneName)?></p>
+
+                <form method="post"
+                      action="/seller/collabs/<?=$collab['id']?>/edit-dates"
+                      style="display:grid;gap:12px"
+                      onsubmit="return confirm('Save the updated collab dates?');">
+
+                    <input type="hidden" name="_csrf" value="<?=H::csrf()?>">
+
+                    <label>
+                        File Upload Deadline
+                        <input type="datetime-local"
+                               name="upload_deadline"
+                               value="<?=$collabDeadlineHost->format('Y-m-d\TH:i')?>"
+                               required>
+                    </label>
+
+                    <label>
+                        Sale Start Date & Time
+                        <input type="datetime-local"
+                               name="sale_starts_at"
+                               value="<?=$collabSaleStartHost->format('Y-m-d\TH:i')?>"
+                               required>
+                    </label>
+
+                    <label>
+                        Sales Close Date
+                        <input type="date"
+                               name="sale_close_date"
+                               value="<?=H::e($collab['sale_close_date'])?>"
+                               required>
+                    </label>
+
+                    <div style="display:flex;gap:8px;flex-wrap:wrap">
+                        <button type="submit" class="btn">
+                            Save Dates
+                        </button>
+
+                        <button type="button" class="btn small"
+                                onclick="this.form.reset();this.closest('details').open=false;">
+                            Cancel
+                        </button>
+                    </div>
+                </form>
+            </details>
+        <?php endif;?>
+
 
         <?php if($changesOpen):?>
             <div style="
