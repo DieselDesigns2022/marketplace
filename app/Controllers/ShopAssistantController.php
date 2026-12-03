@@ -10,7 +10,7 @@ use DomainException;
 
 final class ShopAssistantController
 {
-    public const ENABLED = false;
+    public const ENABLED = true;
 
     private function protect(): void
     {
