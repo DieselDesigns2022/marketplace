@@ -235,6 +235,10 @@ class AdminController
                     $this->log('changed_tester_status','user',$userId,['is_tester'=>(bool)$isTester]);
                     DB::commit();
                     H::flash('success',$isTester?'Tester status enabled.':'Tester status removed.');
+                }elseif($action==='revoke_admin'){
+                    H::verifyCsrf();
+                    $role=$permissions->revokeAdmin($userId,$actor);
+                    H::flash('success','Admin access revoked. Account role: '.$role.'.');
                 }elseif($action==='save_admin'){
                     $permissions->configureAdmin($userId,(array)($_POST['permissions']??[]),($_POST['full_access']??'')==='1',$actor);if($target['role']!=='admin')$this->log('promoted_admin','user',$userId,['previous_role'=>$target['role']]);H::flash('success','Admin access updated.');
                 }else{

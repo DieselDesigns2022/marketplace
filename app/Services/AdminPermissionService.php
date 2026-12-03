@@ -22,6 +22,26 @@ class AdminPermissionService
  { $owner=$this->canonicalOwnerUserId();return $owner!==null&&$owner===$userId; }
  public function configureAdmin(int $userId,array $permissions,bool $fullAccess,int $actor):void
  { $this->assertFullActor($actor);$target=DB::row('select id,role,status from users where id=?',[$userId]);if(!$target||$target['status']!=='active')throw new DomainException('Only an active account can be promoted to Admin.');$selected=array_values(array_unique(array_intersect(self::PERMISSIONS,$permissions)));$this->atomic(function()use($userId,$target,$selected,$fullAccess,$actor){if($target['role']!=='admin')DB::exec('update users set role="admin" where id=?',[$userId]);$this->setFullAccess($userId,$fullAccess,$actor);$existing=array_column(DB::rows('select permission_key from admin_permission_grants where user_id=?',[$userId]),'permission_key');foreach(array_diff($selected,$existing)as$key)$this->grant($userId,$key,$actor);foreach(array_diff($existing,$selected)as$key)$this->revoke($userId,$key,$actor);}); }
+ public function revokeAdmin(int $userId,int $actor):string
+ {
+     return $this->atomic(function()use($userId,$actor){
+         $this->assertFullActor($actor);
+         $target=DB::row('select id,email,role from users where id=? for update',[$userId]);
+         if(!$target||$target['role']!=='admin')
+             throw new DomainException('This account is not an Admin.');
+         if($userId===$actor||$this->isCanonicalOwner($userId)||strcasecmp($target['email'],self::CANONICAL_EMAIL)===0)
+             throw new DomainException('Owner or self Admin access cannot be revoked.');
+         $role=DB::row('select id from designers where user_id=? and status="approved"',[$userId])?'designer':'buyer';
+         DB::exec('insert into admin_permission_audits(admin_user_id,permission_key,action,acting_admin_user_id) select user_id,permission_key,"permission_revoked",? from admin_permission_grants where user_id=?',[$actor,$userId]);
+         DB::exec('insert into admin_permission_audits(admin_user_id,permission_key,action,acting_admin_user_id) select user_id,null,"profile_full_access_disabled",? from admin_access_profiles where user_id=? and full_access=1',[$actor,$userId]);
+         DB::exec('delete from admin_permission_grants where user_id=?',[$userId]);
+         DB::exec('delete from admin_access_profiles where user_id=?',[$userId]);
+         DB::exec('update users set role=? where id=?',[$role,$userId]);
+         DB::exec('insert into admin_logs(admin_user_id,action,entity_type,entity_id,metadata) values(?,"revoked_admin","user",?,?)',[$actor,$userId,json_encode(['previous_role'=>'admin','new_role'=>$role],JSON_THROW_ON_ERROR)]);
+         return $role;
+     });
+ }
+
  public function grant(int $userId,string $permission,int $actor):bool
  { $this->assertPermission($permission);$this->assertActiveAdmin($userId);$this->assertFullActor($actor);if(DB::row('select user_id from admin_permission_grants where user_id=? and permission_key=?',[$userId,$permission]))return false;return $this->atomic(function()use($userId,$permission,$actor){DB::exec('insert into admin_permission_grants(user_id,permission_key,granted_by) values(?,?,?)',[$userId,$permission,$actor]);DB::exec('insert into admin_permission_audits(admin_user_id,permission_key,action,acting_admin_user_id) values(?, ?,"permission_granted",?)',[$userId,$permission,$actor]);return true;}); }
  public function revoke(int $userId,string $permission,int $actor):bool
