@@ -1,4 +1,12 @@
 <h1>Store Settings</h1>
+<?php if(\App\Controllers\ShopAssistantController::ENABLED): ?>
+<section class="card page-section">
+    <h2>Shop Assistants</h2>
+    <p>Invite and manage up to three assistants for your shop.</p>
+    <a class="btn" href="/seller/shop-assistants">Manage Shop Assistants</a>
+</section>
+<?php endif; ?>
+
 <?php if (!empty($errors)): ?>
 <div class="notice error">
     <strong>Please fix these issues:</strong>

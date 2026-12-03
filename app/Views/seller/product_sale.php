@@ -21,7 +21,9 @@ $enabled = $hasSale && (int)$sale['is_active'] === 1;
 </header>
 
 <p>
-    <a href="/seller/product/<?=(int)$product['id']?>">
+    <a href="<?=isset($assistantBase)
+    ?H::e($assistantBase.'/products')
+    :'/seller/product/'.(int)$product['id']?>">
         ← Back to Edit Product
     </a>
 </p>

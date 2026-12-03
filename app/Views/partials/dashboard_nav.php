@@ -377,6 +377,32 @@ if ($area === 'buyer') {
 
 ?>
 
+
+<?php
+if (\App\Controllers\ShopAssistantController::ENABLED) {
+    if ($area === 'seller' && $hasSeller) {
+        $groups['Business'][] = [
+            '/seller/shop-assistants',
+            'Shop Assistants',
+            ['/seller/shop-assistants','/seller/shop-assistants/']
+        ];
+    }
+
+    $assistantShops = (new \App\Services\ShopAssistantService())
+        ->assignedShops((int)(H::user()['id'] ?? 0));
+
+    if ($assistantShops) {
+        $groups['Shop Assistant'] = [
+            [
+                '/dashboard/shop-assistant',
+                'My Assigned Shops',
+                ['/dashboard/shop-assistant','/dashboard/shop-assistant/']
+            ]
+        ];
+    }
+}
+?>
+
 <?php if ($groups): ?>
 
 <nav class="dashboard-switcher" aria-label="Choose dashboard">

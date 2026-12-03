@@ -95,6 +95,32 @@ $router->get('/dashboard/passport', [BuyerController::class, 'passport']);
  $router->match(['GET','POST'], '/buyer/custom-orders/{id}', [CustomDesignController::class, 'buyerOrder']);
  $router->match(['GET','POST'], '/apply', [SellerController::class, 'apply']);
  $router->get('/seller', [SellerController::class, 'home']);
+$router->get('/seller/shop-assistants', [\App\Controllers\ShopAssistantController::class, 'index']);
+$router->get('/dashboard/shop-assistant', [\App\Controllers\ShopAssistantWorkspaceController::class, 'index']);
+$router->get('/dashboard/shop-assistant/{id}', [\App\Controllers\ShopAssistantWorkspaceController::class, 'workspace']);
+$router->match(['GET','POST'], '/dashboard/shop-assistant/{id}/store', [SellerController::class, 'assistantStore']);
+$router->match(['GET','POST'], '/dashboard/shop-assistant/{id}/product/{productId}/sale', [\App\Controllers\ProductSaleController::class, 'assistantManage']);
+
+$router->get('/dashboard/shop-assistant/{id}/products', [\App\Controllers\ShopAssistantWorkspaceController::class, 'products']);
+$router->match(['GET','POST'], '/dashboard/shop-assistant/{id}/product/new', [SellerController::class, 'assistantDraft']);
+$router->match(['GET','POST'], '/dashboard/shop-assistant/{id}/product/{productId}', [SellerController::class, 'assistantDraft']);
+$router->post('/dashboard/shop-assistant/{id}/product/{productId}/files', [SellerController::class, 'assistantManageFiles']);
+$router->post('/dashboard/shop-assistant/{id}/product/{productId}/delete', [SellerController::class, 'assistantDeleteProduct']);
+
+$router->match(['GET','POST'], '/dashboard/shop-assistant/{id}/product/{productId}/pricing', [\App\Controllers\ShopAssistantWorkspaceController::class, 'pricing']);
+$router->match(['GET','POST'], '/dashboard/shop-assistant/{id}/product/{productId}/publication', [\App\Controllers\ShopAssistantWorkspaceController::class, 'publication']);
+$router->post('/dashboard/shop-assistant/{id}/product/{productId}/status', [\App\Controllers\ShopAssistantWorkspaceController::class, 'productStatus']);
+
+
+
+
+
+$router->post('/seller/shop-assistants/invite', [\App\Controllers\ShopAssistantController::class, 'invite']);
+$router->post('/seller/shop-assistants/{id}/permissions', [\App\Controllers\ShopAssistantController::class, 'update']);
+$router->post('/seller/shop-assistants/{id}/revoke', [\App\Controllers\ShopAssistantController::class, 'revoke']);
+$router->get('/dashboard/shop-assistant-invite/{token}', [\App\Controllers\ShopAssistantController::class, 'invitation']);
+$router->post('/dashboard/shop-assistant-invite/{token}', [\App\Controllers\ShopAssistantController::class, 'accept']);
+
  $router->get('/seller/analytics', [AnalyticsController::class, 'seller']);
  $router->get('/seller/followers', [\App\Controllers\SellerAudienceController::class, 'index']);
  $router->get('/seller/analytics.csv', [AnalyticsController::class, 'sellerCsv']);

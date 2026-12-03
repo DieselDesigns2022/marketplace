@@ -640,6 +640,439 @@ class SellerController
         H::view('seller/receipt_settings',['d'=>$preview,'errors'=>$errors]);
     }
 
+
+    public function assistantStore($shopId): void
+    {
+        if (!ShopAssistantController::ENABLED) H::abort(404);
+
+        header('Cache-Control: no-store, private');
+        header('Referrer-Policy: no-referrer');
+        header('X-Robots-Tag: noindex, nofollow');
+
+        H::requireLogin();
+
+        if (!ctype_digit((string)$shopId) ||
+            (int)$shopId<1) H::abort(404);
+
+        $designerId=(int)$shopId;
+        $actorId=(int)H::user()['id'];
+
+        $security=new \App\Services\ShopAssistantService();
+
+        $allowed=[];
+
+        foreach (['store.info','store.branding','store.sections'] as $key) {
+            $allowed[$key]=$security->can(
+                $actorId,$designerId,$key
+            );
+        }
+
+        if (!in_array(true,$allowed,true)) H::abort(403);
+
+        $base='/dashboard/shop-assistant/'.$designerId;
+        $errors=[];
+
+        $fields=[
+            'display_name','bio','website_url',
+            'facebook_url','instagram_url','tiktok_url',
+            'pinterest_url','etsy_url','shopify_url',
+            'announcement','seo_title','seo_description'
+        ];
+
+        $shop=DB::row(
+            'SELECT id,store_slug,avatar_path,banner_path,'.
+            implode(',',$fields).
+            ' FROM designers WHERE id=? AND status="approved"',
+            [$designerId]
+        ) ?? H::abort(404);
+
+        if (($_SERVER['REQUEST_METHOD']??'GET')==='POST') {
+            H::verifyCsrf();
+
+            $operation=$_POST['operation']??'';
+
+            $permissions=[
+                'info'=>'store.info',
+                'branding'=>'store.branding',
+                'section_create'=>'store.sections',
+                'section_rename'=>'store.sections',
+                'section_delete'=>'store.sections',
+                'section_assign'=>'store.sections'
+            ];
+
+            if (!is_string($operation) ||
+                !isset($permissions[$operation])) H::abort(422);
+
+            $permission=$permissions[$operation];
+
+            if (!$allowed[$permission]) H::abort(403);
+
+            $policy=new \App\Services\ShopAssistantProductPolicy();
+
+            $avatar=null;
+            $banner=null;
+            $oldBanner=null;
+            $entityId=$designerId;
+            $entityType='shop';
+            $metadata=[];
+
+            try {
+                $extraFields=match($operation) {
+                    'info'=>$fields,
+                    'branding'=>[],
+                    'section_create'=>['section_name'],
+                    'section_rename'=>['section_id','section_name'],
+                    'section_delete'=>['section_id'],
+                    'section_assign'=>['section_id','product_id']
+                };
+
+                $policy->validateFields(
+                    $_POST,
+                    array_merge(['_csrf','operation'],$extraFields)
+                );
+
+                if ($operation==='branding') {
+                    $policy->validateFields($_FILES,['avatar','banner']);
+                } elseif ($_FILES) {
+                    throw new \DomainException('Unexpected file upload.');
+                }
+
+                $read=static function(string $key): string {
+                    $value=$_POST[$key]??'';
+
+                    if (!is_string($value)) {
+                        throw new \DomainException('Invalid form value.');
+                    }
+
+                    return trim($value);
+                };
+
+                DB::begin();
+
+                $locked=DB::row(
+                    'SELECT id,status,avatar_path,banner_path
+                     FROM designers WHERE id=? FOR UPDATE',
+                    [$designerId]
+                );
+
+                if (!$locked || $locked['status']!=='approved' ||
+                    !$security->can(
+                        $actorId,$designerId,$permission
+                    )) {
+                    throw new \DomainException('Access is no longer available.');
+                }
+
+                if ($operation==='info') {
+
+                    $values=[];
+
+                    $limits=[
+                        'display_name'=>120,
+                        'bio'=>1200,
+                        'announcement'=>10000,
+                        'seo_title'=>70,
+                        'seo_description'=>170
+                    ];
+
+                    foreach ($fields as $field) {
+                        $value=$read($field);
+
+                        if (str_ends_with($field,'_url')) {
+                            $value=$this->normalizeSocialUrl(
+                                $value,$field,$errors
+                            );
+
+                            if (mb_strlen((string)$value)>255) {
+                                $errors[]='A website URL is too long.';
+                            }
+
+                        } elseif (
+                            mb_strlen($value)>($limits[$field]??1200)
+                        ) {
+                            $errors[]='One or more fields are too long.';
+                        }
+
+                        $values[$field]=$value;
+                    }
+
+                    if ($values['display_name']==='' ||
+                        $values['bio']==='') {
+                        $errors[]='Store name and bio are required.';
+                    }
+
+                    if ($errors) {
+                        throw new \DomainException(implode(' ',$errors));
+                    }
+
+                    $set=implode(',',array_map(
+                        static fn($field)=>$field.'=?',
+                        $fields
+                    ));
+
+                    DB::exec(
+                        'UPDATE designers SET '.$set.',
+                         updated_at=NOW() WHERE id=?',
+                        array_merge(array_values($values),[$designerId])
+                    );
+
+                    $metadata=['fields'=>$fields];
+
+                } elseif ($operation==='branding') {
+
+                    $avatar=$this->uploadPublicImage(
+                        'avatar','store_avatars',$errors
+                    );
+
+                    $banner=$this->uploadStoreBanner($errors);
+
+                    if ($errors) {
+                        throw new \DomainException(implode(' ',$errors));
+                    }
+
+                    if (!$avatar && !$banner) {
+                        throw new \DomainException(
+                            'Select a logo or banner to upload.'
+                        );
+                    }
+
+                    $oldBanner=$locked['banner_path'];
+
+                    DB::exec(
+                        'UPDATE designers SET
+                         avatar_path=COALESCE(?,avatar_path),
+                         banner_path=COALESCE(?,banner_path),
+                         updated_at=NOW() WHERE id=?',
+                        [$avatar,$banner,$designerId]
+                    );
+
+                    $metadata=[
+                        'avatar_updated'=>(bool)$avatar,
+                        'banner_updated'=>(bool)$banner
+                    ];
+
+                } else {
+
+                    $entityType='store_section';
+                    $sectionId=null;
+                    $name=$read('section_name');
+
+                    if ($operation!=='section_create') {
+                        $raw=$read('section_id');
+
+                        if ($raw!=='' &&
+                            (!ctype_digit($raw) || (int)$raw<1)) {
+                            throw new \DomainException('Invalid section.');
+                        }
+
+                        $sectionId=$raw===''?null:(int)$raw;
+
+                        if ($sectionId!==null && !DB::row(
+                            'SELECT id FROM store_sections
+                             WHERE id=? AND designer_id=? FOR UPDATE',
+                            [$sectionId,$designerId]
+                        )) {
+                            throw new \DomainException('Section unavailable.');
+                        }
+
+                        if ($sectionId===null &&
+                            $operation!=='section_assign') {
+                            throw new \DomainException('Choose a section.');
+                        }
+                    }
+
+                    if (in_array(
+                        $operation,
+                        ['section_create','section_rename'],true
+                    )) {
+                        if ($name==='' || mb_strlen($name)>80) {
+                            throw new \DomainException(
+                                'Enter a section name of 1–80 characters.'
+                            );
+                        }
+
+                        if (DB::row(
+                            'SELECT id FROM store_sections
+                             WHERE designer_id=? AND name=?
+                             AND id<>? LIMIT 1',
+                            [$designerId,$name,$sectionId??0]
+                        )) {
+                            throw new \DomainException(
+                                'A section with that name already exists.'
+                            );
+                        }
+                    }
+
+                    if ($operation==='section_create') {
+
+                        $count=(int)(DB::row(
+                            'SELECT COUNT(*) c FROM store_sections
+                             WHERE designer_id=?',
+                            [$designerId]
+                        )['c']??0);
+
+                        if ($count>=30) {
+                            throw new \DomainException(
+                                'Stores may have up to 30 sections.'
+                            );
+                        }
+
+                        DB::exec(
+                            'INSERT INTO store_sections
+                             (designer_id,name,slug,sort_order)
+                             VALUES (?,?,?,?)',
+                            [
+                                $designerId,$name,
+                                $this->uniqueShopSectionSlug(
+                                    $designerId,$name
+                                ),
+                                $count+1
+                            ]
+                        );
+
+                        $sectionId=(int)DB::id();
+
+                    } elseif ($operation==='section_rename') {
+
+                        DB::exec(
+                            'UPDATE store_sections SET
+                             name=?,updated_at=NOW()
+                             WHERE id=? AND designer_id=?',
+                            [$name,$sectionId,$designerId]
+                        );
+
+                    } elseif ($operation==='section_delete') {
+
+                        DB::exec(
+                            'UPDATE products SET store_section_id=NULL
+                             WHERE store_section_id=? AND designer_id=?',
+                            [$sectionId,$designerId]
+                        );
+
+                        DB::exec(
+                            'DELETE FROM store_sections
+                             WHERE id=? AND designer_id=?',
+                            [$sectionId,$designerId]
+                        );
+
+                    } else {
+
+                        $policy->requireOperation(
+                            $actorId,$designerId,'section'
+                        );
+
+                        $raw=$read('product_id');
+
+                        if (!ctype_digit($raw) || (int)$raw<1) {
+                            throw new \DomainException('Invalid product.');
+                        }
+
+                        $productId=(int)$raw;
+
+                        if (!DB::row(
+                            'SELECT id FROM products
+                             WHERE id=? AND designer_id=?
+                             AND status NOT IN ("deleted","disabled")
+                             FOR UPDATE',
+                            [$productId,$designerId]
+                        )) {
+                            throw new \DomainException('Product unavailable.');
+                        }
+
+                        DB::exec(
+                            'UPDATE products SET store_section_id=?
+                             WHERE id=? AND designer_id=?',
+                            [$sectionId,$productId,$designerId]
+                        );
+
+                        $entityType='product';
+                        $entityId=$productId;
+                    }
+
+                    if ($entityType==='store_section') {
+                        $entityId=$sectionId;
+                    }
+
+                    $metadata=[
+                        'section_id'=>$sectionId,
+                        'name'=>$name
+                    ];
+                }
+
+                DB::exec(
+                    'INSERT INTO shop_assistant_activity_logs
+                     (designer_id,actor_user_id,action,
+                      entity_type,entity_id,metadata)
+                     VALUES (?,?,?,?,?,?)',
+                    [
+                        $designerId,$actorId,'store_'.$operation,
+                        $entityType,$entityId,
+                        json_encode($metadata,JSON_THROW_ON_ERROR)
+                    ]
+                );
+
+                DB::commit();
+
+            } catch (Throwable $error) {
+
+                if (DB::pdo()->inTransaction()) DB::rollBack();
+
+                if ($banner) {
+                    $this->removeStoreBanner($banner);
+                }
+
+                error_log(
+                    'Assistant store operation failed: '.
+                    $error->getMessage()
+                );
+
+                $errors[]=$error instanceof \DomainException
+                    ?$error->getMessage()
+                    :'Shop changes could not be saved safely.';
+            }
+
+            if (!$errors) {
+
+                if ($banner && $oldBanner &&
+                    $oldBanner!==$banner) {
+                    $this->removeStoreBanner($oldBanner);
+                }
+
+                H::flash('success','Shop settings updated.');
+                H::redirect($base.'/store');
+            }
+        }
+
+        $sections=$allowed['store.sections']
+            ?DB::rows(
+                'SELECT id,name FROM store_sections
+                 WHERE designer_id=? ORDER BY sort_order,name',
+                [$designerId]
+            ):[];
+
+        $canAssign=$allowed['store.sections'] &&
+            $security->can($actorId,$designerId,'products.edit');
+
+        $assignableProducts=$canAssign
+            ?DB::rows(
+                'SELECT id,title,store_section_id
+                 FROM products WHERE designer_id=?
+                 AND status NOT IN ("deleted","disabled")
+                 ORDER BY title,id',
+                [$designerId]
+            ):[];
+
+        $meta=[
+            'title'=>'Assistant Shop Settings',
+            'robots'=>'noindex,nofollow'
+        ];
+
+        H::view('seller/assistant_store',compact(
+            'shop','allowed','sections','canAssign',
+            'errors','base','fields','meta',
+            'assignableProducts'
+        ));
+    }
+
     public function storeSettings()
     {
         H::requireSeller();
@@ -2329,6 +2762,872 @@ class SellerController
         DB::exec('update product_batches set updated_at=now() where id=? and designer_id=?', [(int)$id,$d['id']]);
         H::redirect('/seller/product-batch/' . (int)$id);
     }
+
+
+    public function assistantManageFiles($shopId,$productId): void
+    {
+        $this->assistantProtectedAction(
+            $shopId,$productId,false
+        );
+    }
+
+    public function assistantDeleteProduct($shopId,$productId): void
+    {
+        $this->assistantProtectedAction(
+            $shopId,$productId,true
+        );
+    }
+
+
+    private function assistantRemovalPaths(
+        int $productId,
+        ?int $fileId=null,
+        ?string $kind=null
+    ): array {
+        $paths=[];
+
+        $add=static function(
+            ?string $path,string $base
+        ) use (&$paths): void {
+            if (!$path) return;
+
+            $real=realpath($path);
+            $root=realpath($base);
+
+            if (!$real) return;
+
+            if (!$root || !is_file($real) ||
+                !str_starts_with(
+                    $real,$root.DIRECTORY_SEPARATOR
+                )) {
+                throw new \DomainException(
+                    'A file is outside its permitted storage directory.'
+                );
+            }
+
+            $paths[]=$real;
+        };
+
+        if ($kind===null || $kind==='delete_image') {
+            $rows=DB::rows(
+                'SELECT image_path,original_image_path
+                 FROM product_images WHERE product_id=?'.
+                ($fileId!==null?' AND id=?':''),
+                $fileId!==null
+                    ?[$productId,$fileId]:[$productId]
+            );
+
+            foreach ($rows as $row) {
+                if ($row['image_path']) {
+                    $add(
+                        public_path(ltrim($row['image_path'],'/')),
+                        public_path('uploads/product_previews')
+                    );
+                }
+
+                if ($row['original_image_path']) {
+                    $add(
+                        app_path('storage/app/private/'.
+                            ltrim($row['original_image_path'],'/')),
+                        app_path('storage/app/private/product_previews')
+                    );
+                }
+            }
+        }
+
+        if ($kind===null || $kind==='delete_file') {
+            $rows=DB::rows(
+                'SELECT storage_path FROM product_files
+                 WHERE product_id=?'.
+                ($fileId!==null?' AND id=?':''),
+                $fileId!==null
+                    ?[$productId,$fileId]:[$productId]
+            );
+
+            foreach ($rows as $row) {
+                if (!$row['storage_path']) continue;
+
+                $add(
+                    app_path('storage/protected_uploads/'.
+                        ltrim($row['storage_path'],'/')),
+                    app_path('storage/protected_uploads/products')
+                );
+            }
+        }
+
+        return array_values(array_unique($paths));
+    }
+
+    private function assistantProtectedAction(
+        $shopId,$productId,bool $deleteProduct
+    ): void {
+        if (!ShopAssistantController::ENABLED) H::abort(404);
+
+        header('Cache-Control: no-store, private');
+        header('Referrer-Policy: no-referrer');
+
+        H::requireLogin();
+        H::verifyCsrf();
+
+        if (!ctype_digit((string)$shopId) ||
+            !ctype_digit((string)$productId) ||
+            (int)$shopId<1 || (int)$productId<1) {
+            H::abort(404);
+        }
+
+        $designerId=(int)$shopId;
+        $productId=(int)$productId;
+        $actorId=(int)H::user()['id'];
+
+        $policy=new \App\Services\ShopAssistantProductPolicy();
+
+        $permission=$deleteProduct?'delete':'upload';
+
+        if (!$policy->allows(
+            $actorId,$designerId,$permission
+        )) H::abort(403);
+
+        $base='/dashboard/shop-assistant/'.$designerId;
+        $removeAfterCommit=[];
+
+        try {
+            if ($_FILES) {
+                throw new \DomainException('Unexpected file upload.');
+            }
+
+            $policy->validateFields(
+                $_POST,
+                $deleteProduct
+                    ?['_csrf','confirmation']
+                    :['_csrf','operation','file_id','image_order']
+            );
+
+            DB::begin();
+
+            $owner=DB::row(
+                'SELECT id,status FROM designers
+                 WHERE id=? FOR UPDATE',
+                [$designerId]
+            );
+
+            if (!$owner || $owner['status']!=='approved' ||
+                !$policy->allows(
+                    $actorId,$designerId,$permission
+                )) {
+                throw new \DomainException('Access is no longer available.');
+            }
+
+            $product=DB::row(
+                'SELECT id,title,status FROM products
+                 WHERE id=? AND designer_id=? FOR UPDATE',
+                [$productId,$designerId]
+            );
+
+            if (!$product) {
+                throw new \DomainException('Product unavailable.');
+            }
+
+            $metadata=['title'=>$product['title']];
+
+            if ($deleteProduct) {
+
+                if (($_POST['confirmation']??'')!=='DELETE') {
+                    throw new \DomainException(
+                        'Deletion confirmation is required.'
+                    );
+                }
+
+                if (!in_array(
+                    $product['status'],
+                    ['draft','rejected','archived'],true
+                )) {
+                    throw new \DomainException(
+                        'This product is not eligible for permanent deletion.'
+                    );
+                }
+
+                if (DB::row(
+                    'SELECT id FROM order_items
+                     WHERE product_id=? LIMIT 1',
+                    [$productId]
+                )) {
+                    throw new \DomainException(
+                        'Products referenced by orders cannot be permanently deleted.'
+                    );
+                }
+
+                $action='product_delete';
+
+                $removeAfterCommit=
+                    $this->assistantRemovalPaths($productId);
+
+                (new IpRiskRepository())
+                    ->cleanupProductRecords($productId);
+
+                foreach ([
+                    'cart_items','wishlists','product_tags',
+                    'product_license_types','product_sales',
+                    'product_images','product_files'
+                ] as $table) {
+                    DB::exec(
+                        "DELETE FROM $table WHERE product_id=?",
+                        [$productId]
+                    );
+                }
+
+                DB::exec(
+                    'DELETE FROM products
+                     WHERE id=? AND designer_id=?',
+                    [$productId,$designerId]
+                );
+
+            } else {
+
+                if ($product['status']!=='draft') {
+                    throw new \DomainException(
+                        'Files can only be modified on draft listings.'
+                    );
+                }
+
+                if ((new ProductImportReviewService())
+                    ->openKeys($productId)) {
+                    throw new \DomainException(
+                        'The shop owner must review this imported listing.'
+                    );
+                }
+
+                $operation=$_POST['operation']??'';
+
+                if (!in_array($operation,[
+                    'delete_image','delete_file',
+                    'regenerate_image','reorder_images'
+                ],true)) {
+                    throw new \DomainException('Invalid file action.');
+                }
+
+                $action='product_'.$operation;
+
+                if ($operation==='reorder_images') {
+                    $raw=$_POST['image_order']??'';
+
+                    if (!is_string($raw) ||
+                        !preg_match(
+                            '/^[1-9][0-9]*(,[1-9][0-9]*)*$/D',
+                            $raw
+                        )) {
+                        throw new \DomainException(
+                            'Invalid preview image order.'
+                        );
+                    }
+
+                    $ids=array_map('intval',explode(',',$raw));
+
+                    $existing=array_map(
+                        'intval',
+                        array_column(
+                            DB::rows(
+                                'SELECT id FROM product_images
+                                 WHERE product_id=? FOR UPDATE',
+                                [$productId]
+                            ),
+                            'id'
+                        )
+                    );
+
+                    $submitted=$ids;
+
+                    sort($submitted,SORT_NUMERIC);
+                    sort($existing,SORT_NUMERIC);
+
+                    if ($submitted!==$existing) {
+                        throw new \DomainException(
+                            'The preview image list has changed.'
+                        );
+                    }
+
+                    foreach ($ids as $position=>$imageId) {
+                        DB::exec(
+                            'UPDATE product_images SET sort_order=?
+                             WHERE id=? AND product_id=?',
+                            [$position,$imageId,$productId]
+                        );
+                    }
+
+                    $metadata['image_order']=$ids;
+
+                } else {
+
+                    $raw=$_POST['file_id']??'';
+
+                    if (!is_string($raw) ||
+                        !ctype_digit($raw) ||
+                        (int)$raw<1) {
+                        throw new \DomainException('Invalid file.');
+                    }
+
+                    $fileId=(int)$raw;
+
+                    $table=$operation==='delete_file'
+                        ?'product_files':'product_images';
+
+                    $file=DB::row(
+                        "SELECT id FROM $table
+                         WHERE id=? AND product_id=? FOR UPDATE",
+                        [$fileId,$productId]
+                    );
+
+                    if (!$file) {
+                        throw new \DomainException(
+                            'File unavailable for this product.'
+                        );
+                    }
+
+                    if ($operation==='delete_file') {
+                        if (DB::row(
+                            'SELECT id FROM order_items
+                             WHERE product_id=? LIMIT 1',
+                            [$productId]
+                        )) {
+                            throw new \DomainException(
+                                'The shop owner must manage downloadable files for products with order history.'
+                            );
+                        }
+
+                        $removeAfterCommit=
+                            $this->assistantRemovalPaths(
+                                $productId,$fileId,'delete_file'
+                            );
+
+                        DB::exec(
+                            'DELETE FROM product_files
+                             WHERE id=? AND product_id=?',
+                            [$fileId,$productId]
+                        );
+
+                    } elseif ($operation==='delete_image') {
+
+                        $removeAfterCommit=
+                            $this->assistantRemovalPaths(
+                                $productId,$fileId,'delete_image'
+                            );
+
+                        DB::exec(
+                            'DELETE FROM product_images
+                             WHERE id=? AND product_id=?',
+                            [$fileId,$productId]
+                        );
+
+                        if (DB::row(
+                            'SELECT id FROM product_images
+                             WHERE id=? AND product_id=?',
+                            [$fileId,$productId]
+                        )) {
+                            throw new \DomainException(
+                                'Preview could not be removed.'
+                            );
+                        }
+
+                    } else {
+                        throw new \DomainException(
+                            'Upload a replacement preview instead. In-place regeneration is reserved for the shop owner.'
+                        );
+                    }
+
+                    $metadata['file_id']=$fileId;
+                }
+
+                DB::exec(
+                    'UPDATE products SET updated_at=NOW()
+                     WHERE id=? AND designer_id=?',
+                    [$productId,$designerId]
+                );
+            }
+
+            DB::exec(
+                'INSERT INTO shop_assistant_activity_logs
+                 (designer_id,actor_user_id,action,
+                  entity_type,entity_id,metadata)
+                 VALUES (?,?,?,?,?,?)',
+                [
+                    $designerId,$actorId,$action,
+                    'product',$productId,
+                    json_encode($metadata,JSON_THROW_ON_ERROR)
+                ]
+            );
+
+            DB::commit();
+
+            foreach ($removeAfterCommit as $path) {
+                if (is_file($path) && !@unlink($path)) {
+                    error_log(
+                        'Assistant file cleanup requires maintenance.'
+                    );
+                }
+            }
+
+            H::flash('success',
+                $deleteProduct
+                ?'Product permanently deleted.'
+                :'Product files updated.'
+            );
+
+        } catch (Throwable $error) {
+
+            if (DB::pdo()->inTransaction()) DB::rollBack();
+
+            error_log(
+                'Assistant protected product action: '.
+                $error->getMessage()
+            );
+
+            H::flash(
+                'error',
+                $error instanceof \DomainException
+                ?$error->getMessage()
+                :'The requested action could not be completed safely.'
+            );
+        }
+
+        H::redirect(
+            $deleteProduct
+                ?$base.'/products'
+                :$base.'/product/'.$productId
+        );
+    }
+
+    public function assistantDraft($shopId, $productId = null): void
+    {
+        if (!ShopAssistantController::ENABLED) H::abort(404);
+
+        header('Cache-Control: no-store, private');
+        header('Referrer-Policy: no-referrer');
+        header('X-Robots-Tag: noindex, nofollow');
+
+        H::requireLogin();
+
+        if (!ctype_digit((string)$shopId) || (int)$shopId<1) {
+            H::abort(404);
+        }
+
+        if ($productId!==null &&
+            (!ctype_digit((string)$productId) || (int)$productId<1)) {
+            H::abort(404);
+        }
+
+        $designerId=(int)$shopId;
+        $actorId=(int)H::user()['id'];
+        $productId=$productId===null?null:(int)$productId;
+
+        $security=new \App\Services\ShopAssistantService();
+        $policy=new \App\Services\ShopAssistantProductPolicy();
+
+        $canCreate=$policy->allows($actorId,$designerId,'create');
+        $canEdit=$policy->allows($actorId,$designerId,'edit');
+        $canUpload=$policy->allows($actorId,$designerId,'upload');
+
+        if ($productId===null ? !$canCreate : (!$canEdit && !$canUpload)) {
+            H::abort(403);
+        }
+
+        $shop=DB::row(
+            'SELECT id,display_name,store_slug FROM designers
+             WHERE id=? AND status="approved"',
+            [$designerId]
+        ) ?? H::abort(403);
+
+        $product=null;
+
+        if ($productId!==null) {
+            $product=DB::row(
+                'SELECT id,designer_id,title,short_description,
+                        description,category_id,ai_disclosure,
+                        is_hand_drawn,seo_title,seo_description,
+                        extra_protection_watermark,status
+                 FROM products WHERE id=? AND designer_id=?
+                 AND status="draft"',
+                [$productId,$designerId]
+            ) ?? H::abort(404);
+
+            if ((new ProductImportReviewService())->openKeys($productId)) {
+                H::abort(409);
+            }
+        }
+
+        $base='/dashboard/shop-assistant/'.$designerId;
+        $categories=$this->productCategoryRows();
+        $errors=[];
+
+        if (($_SERVER['REQUEST_METHOD']??'GET')==='POST') {
+            H::verifyCsrf();
+
+            $operation=$_POST['operation']??'';
+
+            if (!is_string($operation)) H::abort(422);
+
+            $expected=$productId===null?'create':'edit';
+
+            if ($operation!==$expected && $operation!=='upload') {
+                H::abort(422);
+            }
+
+            if ($operation==='upload' && $productId===null) {
+                H::abort(422);
+            }
+
+            if (!$policy->allows($actorId,$designerId,$operation)) {
+                H::abort(403);
+            }
+
+            $createdImages=[];
+            $createdFiles=[];
+
+            try {
+                DB::begin();
+
+                // Coordinate delegated changes with permission revocation.
+                $owner=DB::row(
+                    'SELECT id,user_id,status,bio,display_name,
+                            store_slug,stripe_connect_account_id,
+                            stripe_details_submitted,stripe_payouts_enabled
+                     FROM designers WHERE id=? FOR UPDATE',
+                    [$designerId]
+                );
+
+                if (!$owner || $owner['status']!=='approved' ||
+                    !$policy->allows($actorId,$designerId,$operation)) {
+                    throw new \DomainException('Access is no longer available.');
+                }
+
+                if (empty($this->readiness($owner)['complete'])) {
+                    throw new \DomainException(
+                        'The shop owner must complete seller onboarding first.'
+                    );
+                }
+
+                if ($productId!==null) {
+                    $locked=DB::row(
+                        'SELECT id,status,extra_protection_watermark
+                         FROM products
+                         WHERE id=? AND designer_id=? FOR UPDATE',
+                        [$productId,$designerId]
+                    );
+
+                    if (!$locked || $locked['status']!=='draft' ||
+                        (new ProductImportReviewService())->openKeys($productId)) {
+                        throw new \DomainException(
+                            'This listing is no longer eligible for assistant draft editing.'
+                        );
+                    }
+                }
+
+                if ($operation==='upload') {
+                    $policy->validateFields(
+                        $_POST,['_csrf','operation']
+                    );
+
+                    $policy->validateFields(
+                        $_FILES,['preview_images','product_files']
+                    );
+
+                    foreach ($_FILES as $upload) {
+                        if (!is_array($upload)) {
+                            throw new \DomainException('Invalid upload.');
+                        }
+
+                        foreach ([
+                            'name','tmp_name','error','size','type'
+                        ] as $key) {
+                            if (!isset($upload[$key]) ||
+                                !is_array($upload[$key])) {
+                                throw new \DomainException(
+                                    'Invalid upload structure.'
+                                );
+                            }
+
+                            foreach ($upload[$key] as $value) {
+                                if (!is_scalar($value)) {
+                                    throw new \DomainException(
+                                        'Invalid nested upload.'
+                                    );
+                                }
+                            }
+                        }
+
+                        if (count($upload['name'])>20) {
+                            throw new \DomainException(
+                                'Upload up to 20 files per submission.'
+                            );
+                        }
+
+                        foreach ($upload['name'] as $index=>$name) {
+                            foreach ([
+                                'tmp_name','error','size','type'
+                            ] as $key) {
+                                if (!array_key_exists(
+                                    $index,$upload[$key]
+                                )) {
+                                    throw new \DomainException(
+                                        'Incomplete upload metadata.'
+                                    );
+                                }
+                            }
+                        }
+                    }
+
+                    $this->uploadedPreviewFilesValid($errors);
+
+                    if ($errors) {
+                        throw new \DomainException(implode(' ',$errors));
+                    }
+
+                    // Preserve the listing's existing watermark preference.
+                    if (!empty($locked['extra_protection_watermark'])) {
+                        $_POST['extra_protection_watermark']='1';
+                    }
+
+                    $createdImages=$this->savePreviewImages(
+                        $productId,$errors
+                    );
+
+                    if (!$errors) {
+                        $createdFiles=$this->saveProductFiles(
+                            $productId,$errors
+                        );
+                    }
+
+                    if ($errors) {
+                        throw new \DomainException(implode(' ',$errors));
+                    }
+
+                    if (!$createdImages && !$createdFiles) {
+                        throw new \DomainException('Select files to upload.');
+                    }
+
+                    DB::exec(
+                        'UPDATE products SET updated_at=NOW()
+                         WHERE id=? AND designer_id=?',
+                        [$productId,$designerId]
+                    );
+
+                } else {
+                    if ($_FILES) {
+                        throw new \DomainException(
+                            'Unexpected file upload.'
+                        );
+                    }
+
+                    $policy->validateFields(
+                        $_POST,
+                        array_merge(
+                            ['_csrf','operation'],
+                            $policy->editableFields()
+                        )
+                    );
+
+                    $read=static function(string $key): string {
+                        $value=$_POST[$key]??'';
+
+                        if (!is_string($value)) {
+                            throw new \DomainException('Invalid form value.');
+                        }
+
+                        return trim($value);
+                    };
+
+                    $title=$read('title');
+                    $short=$read('short_description');
+                    $description=$read('description');
+                    $seoTitle=$read('seo_title');
+                    $seoDescription=$read('seo_description');
+                    $ai=$read('ai_disclosure');
+                    $tags=$read('tags');
+                    $categoryRaw=$read('category_id');
+
+                    if ($title==='' || mb_strlen($title)>190 ||
+                        $description==='') {
+                        throw new \DomainException(
+                            'A valid product title and full description are required.'
+                        );
+                    }
+
+                    if (mb_strlen($seoTitle)>70 ||
+                        mb_strlen($seoDescription)>170 ||
+                        mb_strlen($tags)>4000) {
+                        throw new \DomainException(
+                            'One or more fields exceed the allowed length.'
+                        );
+                    }
+
+                    if (!in_array($ai,[
+                        'No AI Used','AI Assisted','AI Generated'
+                    ],true)) {
+                        throw new \DomainException(
+                            'Select the correct AI disclosure.'
+                        );
+                    }
+
+                    $categoryId=null;
+
+                    if ($categoryRaw!=='') {
+                        if (!ctype_digit($categoryRaw) ||
+                            !in_array(
+                                (int)$categoryRaw,
+                                array_map('intval',array_column($categories,'id')),
+                                true
+                            )) {
+                            throw new \DomainException(
+                                'Choose a valid product category.'
+                            );
+                        }
+
+                        $categoryId=(int)$categoryRaw;
+                    }
+
+                    $handDrawn=isset($_POST['is_hand_drawn'])?1:0;
+
+                    if ($operation==='create') {
+                        DB::exec(
+                            'INSERT INTO products
+                             (designer_id,title,slug,short_description,
+                              description,category_id,price,status,
+                              fulfillment_type,ai_disclosure,is_hand_drawn,
+                              seo_title,seo_description,digital_resale_prohibited)
+                             VALUES (?,?,?,?,?,?,NULL,"draft",
+                                     "downloadable",?,?,?,?,1)',
+                            [
+                                $designerId,$title,
+                                $this->uniqueProductSlug($title),
+                                $short,$description,$categoryId,
+                                $ai,$handDrawn,$seoTitle,$seoDescription
+                            ]
+                        );
+
+                        $productId=(int)DB::id();
+
+                        [$licenses,$licenseErrors]=LicenseService::normalizePosted(
+                            [],['license_enabled'=>['personal'=>1]]
+                        );
+
+                        if ($licenseErrors) {
+                            throw new \DomainException(
+                                implode(' ',$licenseErrors)
+                            );
+                        }
+
+                        LicenseService::syncProductLicenses(
+                            $productId,$licenses
+                        );
+
+                    } else {
+                        DB::exec(
+                            'UPDATE products SET title=?,
+                             short_description=?,description=?,
+                             category_id=?,ai_disclosure=?,
+                             is_hand_drawn=?,seo_title=?,
+                             seo_description=?,updated_at=NOW()
+                             WHERE id=? AND designer_id=?
+                             AND status="draft"',
+                            [
+                                $title,$short,$description,$categoryId,
+                                $ai,$handDrawn,$seoTitle,$seoDescription,
+                                $productId,$designerId
+                            ]
+                        );
+                    }
+
+                    $this->syncTags($productId,$tags);
+                }
+
+                // Use the existing owner-scoped scanner without recording
+                // a legal confirmation or publishing the listing.
+                (new ProductIpRiskWorkflow())->scanProduct(
+                    $productId,(int)$owner['user_id'],false
+                );
+
+                DB::exec(
+                    'INSERT INTO shop_assistant_activity_logs
+                     (designer_id,actor_user_id,action,
+                      entity_type,entity_id,metadata)
+                     VALUES (?,?,?,?,?,?)',
+                    [
+                        $designerId,$actorId,'product_'.$operation,
+                        'product',$productId,
+                        json_encode([
+                            'preview_uploads'=>count($createdImages),
+                            'file_uploads'=>count($createdFiles)
+                        ],JSON_THROW_ON_ERROR)
+                    ]
+                );
+
+                DB::commit();
+
+                H::flash('success',
+                    $operation==='upload'
+                    ?'Product files uploaded.'
+                    :'Product draft saved.'
+                );
+
+                if ($policy->allows($actorId,$designerId,'edit') ||
+                    $policy->allows($actorId,$designerId,'upload')) {
+                    H::redirect($base.'/product/'.$productId);
+                }
+
+                H::redirect($base);
+
+            } catch (Throwable $e) {
+
+                if ($productId!==null &&
+                    DB::pdo()->inTransaction()) {
+
+                    $this->cleanupCreatedPreviewImages(
+                        $productId,$createdImages
+                    );
+
+                    $this->cleanupCreatedProductFiles(
+                        $productId,$createdFiles
+                    );
+                }
+
+                if (DB::pdo()->inTransaction()) DB::rollBack();
+
+                error_log('Assistant draft operation failed: '.$e->getMessage());
+
+                $errors[]=$e instanceof \DomainException
+                    ?$e->getMessage()
+                    :'The product could not be saved safely.';
+
+                $productId=$product['id']??null;
+            }
+        }
+
+        $tagText=$product
+            ?$this->tagText((int)$product['id'])
+            :'';
+
+        $images=$product?DB::rows(
+            'SELECT id,image_path,alt_text FROM product_images
+             WHERE product_id=? ORDER BY sort_order,id',
+            [(int)$product['id']]
+        ):[];
+
+        $files=$product?DB::rows(
+            'SELECT id,original_name,file_size FROM product_files
+             WHERE product_id=? ORDER BY id',
+            [(int)$product['id']]
+        ):[];
+
+        $meta=[
+            'title'=>'Assistant Product Draft',
+            'robots'=>'noindex,nofollow'
+        ];
+
+        H::view('seller/assistant_product_editor',compact(
+            'shop','product','categories','errors',
+            'canCreate','canEdit','canUpload',
+            'tagText','images','files','base','meta'
+        ));
+    }
+
     public function editProduct($id = null)
     {
         $this->requireOnboardingComplete();
