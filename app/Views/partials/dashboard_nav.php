@@ -456,11 +456,11 @@ if (\App\Controllers\ShopAssistantController::ENABLED) {
                 <?php foreach ($links as $link): ?>
                     <?php
                     [$href, $label, $matches] = $link;
-                    $allowed = $link[3] ?? true;
-                    $active = $allowed && $isActive($matches);
+                    $dashboardNavLinkAllowed = $link[3] ?? true;
+                    $active = $dashboardNavLinkAllowed && $isActive($matches);
                     ?>
 
-                    <?php if ($allowed): ?>
+                    <?php if ($dashboardNavLinkAllowed): ?>
                     <a
                         href="<?=$href?>"
                         class="<?=$active ? 'active' : ''?>"
