@@ -49,6 +49,17 @@
 </section>
 <?php endif; ?>
 
+
+<section class="card page-section">
+    <h2>Before completing Stripe setup</h2>
+    <p>Individual sellers and registered businesses may use Stripe where supported, subject to local business and tax requirements.</p>
+    <p>Stripe verifies your identity, applicable tax information and bank account details. Requirements vary by country and account type.</p>
+    <p>Creative Moth processes customer payments and transfers eligible seller earnings to your connected Stripe Express account.</p>
+    <p>Refunds and disputes may affect your seller earnings. Recovery of previously transferred earnings may be applied against future earnings under our Terms.</p>
+    <p>Stripe may separately debit a linked bank account to recover a negative connected account balance, depending on your account settings and applicable Stripe terms.</p>
+    <p>Questions? Read our <a href="/seller-faq">Seller FAQ</a>, <a href="/terms">Terms</a>, or contact <a href="mailto:sellers@creativemoth.com">Seller Support</a>.</p>
+</section>
+
 <section class="card page-section">
     <h2>Fees and payout notes</h2>
     <p>Sellers must complete Stripe onboarding before payouts/transfers can be sent. Stripe payment processing is handled by Creative Moth and is not deducted as a separate seller fee.</p>

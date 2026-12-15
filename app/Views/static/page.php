@@ -583,6 +583,24 @@ $licenseTypes = \App\Core\Database::rows('select license_key,name,description fr
 
 <section class="card page-section">
     <h2>Refunds, responsibilities, and support</h2>
+
+    <h3>Do I need a registered business to sell?</h3>
+    <p>Creative Moth supports individual sellers and registered businesses where Stripe onboarding is available. Your ability to register as an individual depends on your country, Stripe's requirements, and applicable local laws. Stripe approval does not replace any required business registration or tax obligations in your country.</p>
+
+    <h3>What information does Stripe require?</h3>
+    <p>Stripe may request your legal name, date of birth, residential address, identity documents, identity verification, tax identification information, business details and eligible bank account information. Requirements vary by country and account type. Submit sensitive verification information directly through Stripe's secure onboarding process, not by email.</p>
+
+    <h3>How are my payments processed?</h3>
+    <p>Creative Moth processes marketplace customer payments through Stripe and transfers each seller's eligible earnings to their connected Stripe Express account. Stripe manages the connected account and bank payout process.</p>
+
+    <h3>Can Stripe debit my linked bank account?</h3>
+    <p>Stripe may debit a linked bank account to recover a negative connected account balance, depending on the account configuration, country, and applicable Stripe terms. This is separate from Creative Moth's seller earnings adjustments. Contact support if you have questions before completing your payout setup.</p>
+
+    <h3>What happens if a refund occurs after my earnings have been transferred?</h3>
+    <p>Under Creative Moth's Terms, recovery of previously transferred seller earnings may be applied against future seller earnings. Completed transfers are not changed under this recovery process, and no negative transfer is created. This does not override Stripe's separate connected account terms or negative balance recovery rights.</p>
+
+    <p>For more information, review our <a href="/terms">Terms</a>, <a href="https://stripe.com/legal/connect-account">Stripe Connected Account Agreement</a>, or contact <a href="mailto:sellers@creativemoth.com">sellers@creativemoth.com</a>.</p>
+
     <h3>How are refunds and cancellations handled?</h3>
     <p>Digital purchases are generally final once files are accessed or made available, but Creative Moth may review issues such as duplicate purchases, missing files, inaccessible downloads, incorrect uploads, or listings that materially differ from what was promised. Refunds, disputes, chargebacks, or adjustments may affect seller earnings.</p>
     <h3>What are seller responsibilities?</h3>
