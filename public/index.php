@@ -97,6 +97,7 @@ $router->get('/dashboard/passport', [BuyerController::class, 'passport']);
  $router->get('/seller', [SellerController::class, 'home']);
 $router->get('/seller/shop-assistants', [\App\Controllers\ShopAssistantController::class, 'index']);
 $router->get('/dashboard/shop-assistant', [\App\Controllers\ShopAssistantWorkspaceController::class, 'index']);
+$router->post('/dashboard/shop-assistant/accept/{id}', [\App\Controllers\ShopAssistantWorkspaceController::class, 'acceptPending']);
 $router->get('/dashboard/shop-assistant/{id}', [\App\Controllers\ShopAssistantWorkspaceController::class, 'workspace']);
 $router->match(['GET','POST'], '/dashboard/shop-assistant/{id}/store', [SellerController::class, 'assistantStore']);
 $router->match(['GET','POST'], '/dashboard/shop-assistant/{id}/product/{productId}/sale', [\App\Controllers\ProductSaleController::class, 'assistantManage']);

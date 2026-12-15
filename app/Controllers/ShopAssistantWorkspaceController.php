@@ -30,14 +30,67 @@ final class ShopAssistantWorkspaceController
         $shops = (new ShopAssistantService())
             ->assignedShops($userId);
 
+        $pendingInvitations=(new \App\Services\ShopAssistantInvitationService())
+            ->pendingInvitations($userId);
+
+        foreach ($pendingInvitations as &$pendingInvitation) {
+            $pendingInvitation['permissions']=array_column(
+                DB::rows(
+                    'SELECT permission_key
+                     FROM shop_assistant_permissions
+                     WHERE assistant_id=?
+                     ORDER BY permission_key',
+                    [(int)$pendingInvitation['assistant_id']]
+                ),
+                'permission_key'
+            );
+        }
+
+        unset($pendingInvitation);
+
+        $invitationPermissionLabels=ShopAssistantService::PERMISSIONS;
+
         $meta = [
             'title'=>'My Assigned Shops',
             'robots'=>'noindex,nofollow'
         ];
 
         H::view('seller/assistant_shops',compact(
-            'shops','meta'
+            'shops','meta',
+            'pendingInvitations',
+            'invitationPermissionLabels'
         ));
+    }
+
+
+    public function acceptPending($id): void
+    {
+        $userId=$this->authenticate();
+
+        H::verifyCsrf();
+
+        if (!ctype_digit((string)$id) ||
+            (int)$id<1) {
+            H::abort(404);
+        }
+
+        try {
+            $designerId=(new \App\Services\ShopAssistantInvitationService())
+                ->acceptFromAccount($userId,(int)$id);
+
+            H::flash(
+                'success',
+                'Shop Assistant invitation accepted.'
+            );
+
+            H::redirect(
+                '/dashboard/shop-assistant/'.$designerId
+            );
+        } catch (\DomainException $error) {
+            H::flash('error',$error->getMessage());
+        }
+
+        H::redirect('/dashboard/shop-assistant');
     }
 
     public function workspace($id): void

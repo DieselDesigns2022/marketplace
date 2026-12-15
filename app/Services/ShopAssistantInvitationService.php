@@ -147,6 +147,11 @@ final class ShopAssistantInvitationService
         $name=(string)$shop['display_name'];
 
         [$title,$message,$url]=match($action) {
+            'invited'=>[
+                'New Shop Assistant invitation',
+                'You have been invited to assist '.$name.'. Review your invitation and permissions in your Assistant dashboard.',
+                '/dashboard/shop-assistant'
+            ],
             'accepted'=>[
                 'Shop Assistant invitation accepted',
                 'Your invited assistant has accepted access to '.$name.'.',
@@ -282,7 +287,128 @@ final class ShopAssistantInvitationService
                  'permissions'=>$permissions]
             );
 
+            $this->notifyAccessChange(
+                $designerId,$targetId,
+                'invited','system',(int)DB::id()
+            );
+
             return $token;
+        });
+    }
+
+
+    public function pendingInvitations(
+        int $userId
+    ): array {
+        if ($userId<1) return [];
+
+        return DB::rows(
+            'SELECT a.id AS assistant_id,
+                    a.designer_id,
+                    d.display_name,
+                    i.expires_at
+             FROM shop_assistant_invitations i
+             JOIN shop_assistants a ON a.id=i.assistant_id
+             JOIN designers d ON d.id=a.designer_id
+             JOIN users u ON u.id=a.assistant_user_id
+             JOIN users owner ON owner.id=d.user_id
+             WHERE a.assistant_user_id=?
+               AND a.status="pending"
+               AND d.status="approved"
+               AND u.status="active"
+               AND owner.status="active"
+               AND a.assistant_user_id<>d.user_id
+               AND i.accepted_at IS NULL
+               AND i.expires_at>NOW()
+             ORDER BY i.expires_at,a.id',
+            [$userId]
+        );
+    }
+
+    private function pendingById(
+        int $userId,
+        int $assistantId
+    ): ?array {
+        return DB::row(
+            'SELECT a.id AS assistant_id,
+                    a.designer_id
+             FROM shop_assistant_invitations i
+             JOIN shop_assistants a ON a.id=i.assistant_id
+             JOIN designers d ON d.id=a.designer_id
+             JOIN users u ON u.id=a.assistant_user_id
+             JOIN users owner ON owner.id=d.user_id
+             WHERE a.id=?
+               AND a.assistant_user_id=?
+               AND a.status="pending"
+               AND d.status="approved"
+               AND u.status="active"
+               AND owner.status="active"
+               AND a.assistant_user_id<>d.user_id
+               AND i.accepted_at IS NULL
+               AND i.expires_at>NOW()
+             LIMIT 1'.
+             (DB::pdo()->inTransaction()?' FOR UPDATE':''),
+            [$assistantId,$userId]
+        );
+    }
+
+    public function acceptFromAccount(
+        int $userId,
+        int $assistantId
+    ): int {
+        $invitation=$this->pendingById(
+            $userId,$assistantId
+        );
+
+        if (!$invitation) {
+            throw new DomainException(
+                'Invitation is invalid or expired.'
+            );
+        }
+
+        $designerId=(int)$invitation['designer_id'];
+
+        return $this->atomic(function () use (
+            $userId,$assistantId,$designerId
+        ) {
+            $shop=$this->lockShop($designerId);
+
+            $current=$this->pendingById(
+                $userId,$assistantId
+            );
+
+            if (!$current ||
+                (int)$current['designer_id']!==$designerId) {
+                throw new DomainException(
+                    'Invitation is no longer available.'
+                );
+            }
+
+            DB::exec(
+                'UPDATE shop_assistants
+                 SET status=?,accepted_at=NOW()
+                 WHERE id=? AND status=?',
+                ['active',$assistantId,'pending']
+            );
+
+            DB::exec(
+                'UPDATE shop_assistant_invitations
+                 SET accepted_at=NOW()
+                 WHERE assistant_id=?',
+                [$assistantId]
+            );
+
+            $this->log(
+                $designerId,$userId,
+                'accepted',$assistantId
+            );
+
+            $this->notifyAccessChange(
+                $designerId,(int)$shop['user_id'],
+                'accepted','designer',(int)DB::id()
+            );
+
+            return $designerId;
         });
     }
 

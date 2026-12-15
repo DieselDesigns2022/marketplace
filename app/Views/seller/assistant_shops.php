@@ -8,6 +8,49 @@
     </a>
 </header>
 
+
+<?php if(!empty($pendingInvitations)): ?>
+
+<section class="card page-section">
+    <h2>Pending Shop Assistant Invitations</h2>
+
+    <p>Review your invitations and permissions before accepting.</p>
+
+    <?php foreach($pendingInvitations as $pendingInvitation): ?>
+        <div class="card page-section">
+
+            <h3><?=H::e($pendingInvitation['display_name'])?></h3>
+
+            <p class="muted">
+                You have been invited to assist this shop.
+            </p>
+
+            <h4>Assigned Permissions</h4>
+
+            <ul>
+                <?php foreach($pendingInvitation['permissions'] as $permissionKey): ?>
+                    <li><?=H::e($invitationPermissionLabels[$permissionKey]??$permissionKey)?></li>
+                <?php endforeach; ?>
+            </ul>
+
+            <form method="post"
+                  action="/dashboard/shop-assistant/accept/<?=(int)$pendingInvitation['assistant_id']?>">
+
+                <input type="hidden" name="_csrf"
+                       value="<?=H::csrf()?>">
+
+                <button class="btn">
+                    Accept Invitation
+                </button>
+            </form>
+
+        </div>
+    <?php endforeach; ?>
+
+</section>
+
+<?php endif; ?>
+
 <?php if (!$shops): ?>
     <section class="card empty-state">
         <h2>No assigned shops</h2>
