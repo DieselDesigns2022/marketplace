@@ -641,6 +641,102 @@ class SellerController
     }
 
 
+
+    private function assistantBrandingUploadValid(
+        string $field,
+        array &$errors
+    ): bool {
+        if (!isset($_FILES[$field])) return true;
+
+        $file=$_FILES[$field];
+        $label=$field==='avatar'?'Shop logo':'Shop banner';
+
+        if (!is_array($file)) {
+            $errors[]=$label.' upload is invalid.';
+            return false;
+        }
+
+        foreach (['name','tmp_name','error','size'] as $key) {
+            if (!isset($file[$key]) ||
+                !is_scalar($file[$key])) {
+                $errors[]=$label.' upload is invalid.';
+                return false;
+            }
+        }
+
+        $error=(int)$file['error'];
+
+        if ($error===UPLOAD_ERR_NO_FILE) return true;
+
+        if ($error!==UPLOAD_ERR_OK) {
+            $errors[]=$label.' upload failed. '.match($error) {
+                UPLOAD_ERR_INI_SIZE,
+                UPLOAD_ERR_FORM_SIZE=>'The file is too large.',
+                UPLOAD_ERR_PARTIAL=>'The upload was interrupted. Try again.',
+                UPLOAD_ERR_NO_TMP_DIR=>'Temporary storage is unavailable.',
+                UPLOAD_ERR_CANT_WRITE=>'The server could not save the upload.',
+                UPLOAD_ERR_EXTENSION=>'The upload was blocked.',
+                default=>'Please select the file again.'
+            };
+            return false;
+        }
+
+        if (!is_uploaded_file($file['tmp_name'])) {
+            $errors[]=$label.' must be an uploaded image.';
+            return false;
+        }
+
+        if ((int)$file['size']>25*1024*1024) {
+            $errors[]=$label.' must be 25MB or smaller.';
+            return false;
+        }
+
+        $info=@getimagesize($file['tmp_name']);
+
+        if (!$info ||
+            !in_array(
+                $info['mime']??'',
+                ['image/jpeg','image/png','image/webp'],
+                true
+            ) ||
+            $info[0]<1 ||
+            $info[1]<1 ||
+            $info[0]*$info[1]>40000000) {
+            $errors[]=$label.' must be a valid JPG, PNG or WebP image within the supported image dimensions.';
+            return false;
+        }
+
+        $bytes=@file_get_contents($file['tmp_name']);
+        $image=$bytes===false
+            ?false:@imagecreatefromstring($bytes);
+
+        if (!$image) {
+            $errors[]=$label.' could not be decoded.';
+            return false;
+        }
+
+        imagedestroy($image);
+
+        return true;
+    }
+
+    private function cleanupAssistantAvatar(
+        ?string $path
+    ): void {
+        if (!$path || !preg_match(
+            '#^/uploads/store_avatars/[a-f0-9]{24}\.(?:jpe?g|png|webp)$#D',
+            $path
+        )) return;
+
+        $base=realpath(public_path('uploads/store_avatars'));
+        $file=realpath(public_path(ltrim($path,'/')));
+
+        if ($base && $file && is_file($file) &&
+            str_starts_with($file,$base.DIRECTORY_SEPARATOR)) {
+            @unlink($file);
+        }
+    }
+
     public function assistantStore($shopId): void
     {
         if (!ShopAssistantController::ENABLED) H::abort(404);
@@ -733,6 +829,18 @@ class SellerController
 
                 if ($operation==='branding') {
                     $policy->validateFields($_FILES,['avatar','banner']);
+
+                    foreach (['avatar','banner'] as $field) {
+                        $this->assistantBrandingUploadValid(
+                            $field,$errors
+                        );
+                    }
+
+                    if ($errors) {
+                        throw new \DomainException(
+                            implode(' ',$errors)
+                        );
+                    }
                 } elseif ($_FILES) {
                     throw new \DomainException('Unexpected file upload.');
                 }
@@ -1020,14 +1128,23 @@ class SellerController
                     $this->removeStoreBanner($banner);
                 }
 
+                if ($avatar) {
+                    $this->cleanupAssistantAvatar($avatar);
+                }
+
                 error_log(
                     'Assistant store operation failed: '.
                     $error->getMessage()
                 );
 
-                $errors[]=$error instanceof \DomainException
+                $message=$error instanceof \DomainException
                     ?$error->getMessage()
                     :'Shop changes could not be saved safely.';
+
+                if (!in_array($message,$errors,true) &&
+                    $message!==implode(' ',$errors)) {
+                    $errors[]=$message;
+                }
             }
 
             if (!$errors) {

@@ -96,7 +96,12 @@
                    accept=".jpg,.jpeg,.png,.webp">
         </label>
 
-        <p class="muted">Recommended banner: 2400 × 800 px.</p>
+        <p class="muted">
+            JPG, PNG and WebP images are supported.
+            Maximum file size: 25MB per image.
+            Recommended banner: 2400 × 800 px.
+            You may replace your logo, banner or both.
+        </p>
 
         <button class="btn">Save Branding</button>
     </form>
