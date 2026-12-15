@@ -6,6 +6,31 @@ $role = H::user()['role'] ?? '';
 $hasSeller = H::hasApprovedDesigner((int) (H::user()['id'] ?? 0));
 $hasAdmin = $role === 'admin';
 
+$dashboardNavHasAssistant = false;
+$dashboardNavIsAssistantPath =
+    $path === '/dashboard/shop-assistant' ||
+    str_starts_with($path, '/dashboard/shop-assistant/') ||
+    str_starts_with($path, '/dashboard/shop-assistant-invite/');
+
+if (\App\Controllers\ShopAssistantController::ENABLED) {
+    $dashboardNavUserId = (int)(H::user()['id'] ?? 0);
+
+    if ($dashboardNavUserId > 0) {
+        $dashboardNavAssistantShops =
+            (new \App\Services\ShopAssistantService())
+                ->assignedShops($dashboardNavUserId);
+
+        $dashboardNavPendingInvitations =
+            (new \App\Services\ShopAssistantInvitationService())
+                ->pendingInvitations($dashboardNavUserId);
+
+        $dashboardNavHasAssistant =
+            !empty($dashboardNavAssistantShops) ||
+            !empty($dashboardNavPendingInvitations);
+    }
+}
+
+
 $area = str_starts_with($path, '/buyer/messages')
     ? 'buyer'
     : (
@@ -25,6 +50,11 @@ $area = str_starts_with($path, '/buyer/messages')
                     )
             )
     );
+
+if (\App\Controllers\ShopAssistantController::ENABLED &&
+    $dashboardNavIsAssistantPath) {
+    $area = 'assistant';
+}
 
 $isActive = static function(array $matches) use ($path): bool {
     foreach ($matches as $match) {
@@ -388,16 +418,23 @@ if (\App\Controllers\ShopAssistantController::ENABLED) {
         ];
     }
 
-    $assistantShops = (new \App\Services\ShopAssistantService())
-        ->assignedShops((int)(H::user()['id'] ?? 0));
-
-    if ($assistantShops) {
-        $groups['Shop Assistant'] = [
-            [
-                '/dashboard/shop-assistant',
-                'My Assigned Shops',
-                ['/dashboard/shop-assistant','/dashboard/shop-assistant/']
-            ]
+    if ($area === 'assistant') {
+        $groups = [
+            'Shop Assistant' => [
+                [
+                    '/dashboard/shop-assistant',
+                    'Assigned Shops & Invitations',
+                    [
+                        '/dashboard/shop-assistant',
+                        '/dashboard/shop-assistant/',
+                        '/dashboard/shop-assistant-invite/'
+                    ]
+                ],
+            ],
+            'Account' => [
+                ['/notifications', 'Notifications', ['/notifications']],
+                ['/account', 'My Account', ['/account']],
+            ],
         ];
     }
 }
@@ -409,6 +446,10 @@ if (\App\Controllers\ShopAssistantController::ENABLED) {
     <strong>Dashboard:</strong>
     <a href="/dashboard" <?=$area==='buyer'?'aria-current="page" class="active"':''?>>Buyer</a>
     <?php if($hasSeller):?><a href="/seller" <?=$area==='seller'?'aria-current="page" class="active"':''?>>Seller</a><?php endif;?>
+    <?php if($dashboardNavHasAssistant):?>
+        <a href="/dashboard/shop-assistant"
+           <?=$area==='assistant'?'aria-current="page" class="active"':''?>>Assistant</a>
+    <?php endif;?>
     <?php if($hasAdmin):?><a href="/admin" <?=$area==='admin'?'aria-current="page" class="active"':''?>>Admin</a><?php endif;?>
 </nav>
 
